@@ -19,7 +19,7 @@ function broadcast(data) {
   for (const client of clients) client.write(msg);
 }
 
-router.get('/:buildingId', (req, res) => {
+router.get('/:buildingId', (req, res) => { // public endpoint
   const db = getDb();
   const row = db.prepare('SELECT * FROM emergency_status WHERE building_id=? ORDER BY updated_at DESC LIMIT 1').get(req.params.buildingId);
   if (!row) return res.json({ building_id: req.params.buildingId, is_active: 0, emergency_type: 'none', blocked_exits: [], safe_exits: [], hazard_zones: [], alert_message: '' });

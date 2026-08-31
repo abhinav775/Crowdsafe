@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CrowdSafe – Emergency Information</title>
+<style>
+  :root {
+    --bg: #0f1117; --surface: #1a1d27; --border: #2e3250;
+    --success: #22c55e; --danger: #ef4444; --warning: #f59e0b;
+    --text: #e2e8f0; --text2: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; padding: 20px; }
+  .container { max-width: 480px; margin: 0 auto; }
+  .header { text-align: center; padding: 24px 0 20px; border-bottom: 1px solid var(--border); margin-bottom: 20px; }
+  .logo { font-size: 40px; margin-bottom: 8px; }
+  .title { font-size: 22px; font-weight: 800; letter-spacing: 0.05em; }
+  .subtitle { color: var(--text2); font-size: 14px; margin-top: 4px; }
+  .status-banner { padding: 16px; border-radius: 10px; margin-bottom: 20px; text-align: center; }
+  .status-active { background: rgba(239,68,68,0.15); border: 2px solid var(--danger); }
+  .status-normal { background: rgba(34,197,94,0.1); border: 2px solid var(--success); }
+  .status-title { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
+  .status-type { font-size: 14px; color: var(--text2); }
+  .section { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .section-title { font-size: 13px; font-weight: 600; color: var(--text2); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 12px; }
+  .exit-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .exit-row:last-child { border-bottom: none; }
+  .exit-name { font-weight: 500; }
+  .exit-safe { color: var(--success); font-weight: 700; }
+  .exit-blocked { color: var(--danger); font-weight: 700; }
+  .alert-box { background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.4); border-radius: 8px; padding: 12px; font-size: 14px; line-height: 1.6; }
+  .disclaimer { text-align: center; font-size: 12px; color: var(--text2); margin-top: 20px; line-height: 1.6; padding: 12px; background: var(--surface); border-radius: 8px; border: 1px solid var(--border); }
+  .pulse { animation: pulse 1.5s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
+  .updated { font-size: 11px; color: var(--text2); text-align: center; margin-top: 8px; }
+  .spinner { width: 24px; height: 24px; border: 2px solid var(--border); border-top-color: #4f6ef7; border-radius: 50%; animation: spin 0.7s linear infinite; margin: 40px auto; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div class="logo">🛡️</div>
+    <div class="title">CROWD SAFE</div>
+    <div class="subtitle" id="buildingName">Emergency Information</div>
+  </div>
+  <div id="content"><div class="spinner"></div></div>
+  <div class="disclaimer">
+    ⚠️ This page provides information only.<br>
+    <strong>Follow official emergency instructions from staff and emergency responders.</strong><br>
+    This system does not track your location.
+  </div>
+</div>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const buildingId = params.get('building');
+
+  async function load() {
+    if (!buildingId) {
+      document.getElementById('content').innerHTML = '<p style="text-align:center;color:#94a3b8;">No building specified.</p>';
+      return;
+    }
+
+    try {
+      const [buildingRes, statusRes] = await Promise.all([
+        fetch(`/api/buildings/${buildingId}`, { headers: { 'Authorization': 'Bearer public' } }).then(r => r.json()).catch(() => null),
+        fetch(`/api/emergency/${buildingId}`).then(r => r.json()).catch(() => null)
+      ]);
+
+      // Try without auth for public access
+      const statusData = statusRes || { is_active: 0, emergency_type: 'none', blocked_exits: [], safe_exits: [], alert_message: '' };
+
+      if (buildingRes?.name) {
+        document.getElementById('buildingName').textContent = buildingRes.name;
+      }
+
+      const exits = buildingRes?.layout?.exits || [];
+      const isActive = !!statusData.is_active;
+      const blocked = statusData.blocked_exits || [];
+
+      let html = `
+        <div class="status-banner ${isActive ? 'status-active' : 'status-normal'}">
+          <div class="status-title ${isActive ? 'pulse' : ''}">${isActive ? '🚨 EMERGENCY ACTIVE' : '✅ NO EMERGENCY'}</div>
+          ${isActive ? `<div class="status-type">${(statusData.emergency_type || '').toUpperCase()}</div>` : '<div class="status-type">Normal conditions</div>'}
+        </div>
+      `;
+
+      if (exits.length > 0) {
+        html += `<div class="section">
+          <div class="section-title">Exit Status</div>
+          ${exits.map(ex => {
+            const isBlocked = blocked.includes(ex.id);
+            return `<div class="exit-row">
+              <span class="exit-name">${ex.name || ex.id}</span>
+              <span class="${isBlocked ? 'exit-blocked' : 'exit-safe'}">${isBlocked ? '🔴 BLOCKED' : '🟢 SAFE'}</span>
+            </div>`;
+          }).join('')}
+        </div>`;
+      }
+
+      if (statusData.alert_message) {
+        html += `<div class="section">
+          <div class="section-title">Current Alert</div>
+          <div class="alert-box">⚠️ ${statusData.alert_message}</div>
+        </div>`;
+      }
+
+      if (isActive) {
+        html += `<div class="section">
+          <div class="section-title">Evacuation Instructions</div>
+          <ul style="padding-left:18px;line-height:2;font-size:14px;">
+            <li>Stay calm and move quickly but safely</li>
+            <li>Use the nearest available safe exit</li>
+            <li>Do not use elevators</li>
+            <li>Follow staff and emergency responder instructions</li>
+            <li>Proceed to the designated safe assembly area</li>
+            <li>Do not re-enter the building</li>
+          </ul>
+        </div>`;
+      }
+
+      html += `<div class="updated">Last updated: ${new Date().toLocaleTimeString()}</div>`;
+      document.getElementById('content').innerHTML = html;
+
+    } catch (e) {
+      document.getElementById('content').innerHTML = `<p style="text-align:center;color:#94a3b8;">Unable to load emergency information.</p>`;
+    }
+  }
+
+  load();
+  // Auto-refresh every 30 seconds
+  setInterval(load, 30000);
+</script>
+</body>
+</html>

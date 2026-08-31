@@ -20,6 +20,13 @@ router.get('/', auth, (req, res) => {
   res.json(buildings.map(b => ({ ...b, layout: JSON.parse(b.layout) })));
 });
 
+router.get('/:id/public', (req, res) => {
+  const db = getDb();
+  const b = db.prepare('SELECT id, name, description, layout FROM buildings WHERE id = ?').get(req.params.id);
+  if (!b) return res.status(404).json({ error: 'Not found' });
+  res.json({ ...b, layout: JSON.parse(b.layout) });
+});
+
 router.get('/:id', auth, (req, res) => {
   const db = getDb();
   const b = db.prepare('SELECT * FROM buildings WHERE id = ?').get(req.params.id);

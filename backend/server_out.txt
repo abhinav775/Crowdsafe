@@ -6,3 +6,4 @@ Database initialized
 
    Run 'node seed.js' to populate demo data
 
+DB persist error: EBUSY: resource busy or locked, open 'c:\Users\ABHINAVGOPAL\OneDrive\Documents\GitHub\Crowdsafe\backend\crowdsafe.db'

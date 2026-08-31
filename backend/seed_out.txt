@@ -1,0 +1,12 @@
+Building ID: 1
+Running seed simulations...
+  ✓ Test 1 – Normal Evacuation (300): 0m 33s, evacuated 300
+  ✓ Test 2 – Exit B Blocked (300): 0m 40s, evacuated 300
+  ✓ Test 3 – Exit B Blocked + Smoke (500): 0m 56s, evacuated 500
+  ✓ Test 4 – High Unfamiliar (500): 0m 35s, evacuated 500
+  ✓ Test 5 – High Disabled (500): 0m 45s, evacuated 500
+  ✓ Test 6 – Fire + Smoke + Blocked Exit (500): 1m 2s, evacuated 500
+  ✓ Test 7 – Single Exit Crowd (500): 0m 43s, evacuated 500
+
+✅ Seed complete. Building ID: 1
+   Admin login: admin / admin123

@@ -1,0 +1,8 @@
+Database initialized
+
+🛡️  CrowdSafe running on http://localhost:3001
+   Admin dashboard: http://localhost:3001/app.html
+   Login: admin / admin123
+
+   Run 'node seed.js' to populate demo data
+

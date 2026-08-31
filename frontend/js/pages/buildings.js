@@ -37,8 +37,13 @@ Pages.buildings = async (el, building, buildings) => {
     const layout = b.layout || {};
     const exits = (layout.exits || []).length;
     const zones = (layout.zones || []).length;
+    // Mini canvas preview
+    const previewId = `preview_${b.id}`;
+    setTimeout(() => drawMiniPreview(previewId, layout), 50);
     return `<div class="card">
-      <div style="background:var(--surface2);border-radius:8px;height:120px;display:flex;align-items:center;justify-content:center;margin-bottom:14px;font-size:40px;">🏢</div>
+      <div style="background:#0a0c14;border-radius:8px;height:120px;overflow:hidden;margin-bottom:14px;position:relative;">
+        <canvas id="${previewId}" style="width:100%;height:100%;"></canvas>
+      </div>
       <div style="font-weight:600;margin-bottom:4px;">${b.name}</div>
       <div class="text-sm text-muted mb-3">${b.description || 'No description'}</div>
       <div class="flex gap-2 mb-3">
@@ -52,6 +57,30 @@ Pages.buildings = async (el, building, buildings) => {
         <button class="btn btn-ghost btn-sm text-danger" id="del_${b.id}">🗑️</button>
       </div>
     </div>`;
+  }
+
+  function drawMiniPreview(canvasId, layout) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+    const W = canvas.offsetWidth || 240, H = canvas.offsetHeight || 120;
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    const scale = Math.min(W / (layout.width || 800), H / (layout.height || 600)) * 0.9;
+    const offX = (W - (layout.width || 800) * scale) / 2;
+    const offY = (H - (layout.height || 600) * scale) / 2;
+    ctx.fillStyle = '#0a0c14'; ctx.fillRect(0, 0, W, H);
+    (layout.zones || []).forEach(z => {
+      ctx.fillStyle = 'rgba(79,110,247,0.1)';
+      ctx.fillRect(offX + z.x * scale, offY + z.y * scale, z.w * scale, z.h * scale);
+    });
+    (layout.walls || []).forEach(w => {
+      ctx.fillStyle = '#374151';
+      ctx.fillRect(offX + w.x * scale, offY + w.y * scale, w.w * scale, w.h * scale);
+    });
+    (layout.exits || []).forEach(ex => {
+      ctx.fillStyle = '#22c55e';
+      ctx.beginPath(); ctx.arc(offX + ex.x * scale, offY + ex.y * scale, 4, 0, Math.PI * 2); ctx.fill();
+    });
   }
 
   function showBuildingModal(b) {

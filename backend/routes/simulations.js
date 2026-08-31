@@ -27,12 +27,18 @@ router.post('/run/:scenarioId', auth, (req, res) => {
   const building = db.prepare('SELECT * FROM buildings WHERE id=?').get(scenario.building_id);
   if (!building) return res.status(404).json({ error: 'Building not found' });
 
-  const configId = scenario.evacuee_config_id;
-  const config = configId
-    ? db.prepare('SELECT * FROM evacuee_configs WHERE id=?').get(configId)
-    : db.prepare('SELECT * FROM evacuee_configs WHERE building_id=? ORDER BY created_at DESC LIMIT 1').get(scenario.building_id);
-
-  if (!config) return res.status(400).json({ error: 'No evacuee configuration found' });
+  // Allow inline override of crowd config from the simulate page
+  const override = req.body?.override_config;
+  let config;
+  if (override && override.total_count) {
+    config = override;
+  } else {
+    const configId = scenario.evacuee_config_id;
+    config = configId
+      ? db.prepare('SELECT * FROM evacuee_configs WHERE id=?').get(configId)
+      : db.prepare('SELECT * FROM evacuee_configs WHERE building_id=? ORDER BY created_at DESC LIMIT 1').get(scenario.building_id);
+    if (!config) return res.status(400).json({ error: 'No evacuee configuration found. Create one under Evacuee Config first.' });
+  }
 
   const layout = JSON.parse(building.layout);
   const scenarioData = {

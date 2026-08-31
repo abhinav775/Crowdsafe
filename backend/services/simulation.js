@@ -3,121 +3,171 @@
  * Grid-based A* pathfinding with crowd congestion, hazard avoidance, evacuee characteristics
  */
 
-const CELL = 20; // grid cell size in pixels
-const TICK = 0.5; // seconds per simulation step
-
-// Speed in cells/tick by health status
+const CELL = 20;
+const TICK = 0.5;
 const SPEEDS = { healthy: 1.0, sick: 0.55, disabled: 0.35 };
-// Familiarity affects exit selection randomness
 const FAMILIARITY_NOISE = { familiar: 0.05, unfamiliar: 0.35 };
 
-function buildGrid(layout) {
-  const { width, height, walls = [], hazards = [], blockedExits = [] } = layout;
+function buildGrid(layout, hazardLocations) {
+  const { width, height, walls = [], exits = [] } = layout;
   const cols = Math.ceil(width / CELL);
   const rows = Math.ceil(height / CELL);
-  // 0 = walkable, 1 = wall, 2 = hazard
   const grid = Array.from({ length: rows }, () => new Array(cols).fill(0));
 
+  // Mark walls
   for (const w of walls) {
     const c1 = Math.floor(w.x / CELL), r1 = Math.floor(w.y / CELL);
-    const c2 = Math.floor((w.x + w.w) / CELL), r2 = Math.floor((w.y + w.h) / CELL);
-    for (let r = r1; r <= r2 && r < rows; r++)
-      for (let c = c1; c <= c2 && c < cols; c++)
+    const c2 = Math.min(cols - 1, Math.floor((w.x + w.w - 1) / CELL));
+    const r2 = Math.min(rows - 1, Math.floor((w.y + w.h - 1) / CELL));
+    for (let r = r1; r <= r2; r++)
+      for (let c = c1; c <= c2; c++)
         grid[r][c] = 1;
   }
 
-  for (const h of hazards) {
+  // Mark hazard zones (but not walls)
+  for (const h of (hazardLocations || [])) {
     const c1 = Math.floor(h.x / CELL), r1 = Math.floor(h.y / CELL);
-    const c2 = Math.floor((h.x + (h.w || CELL)) / CELL), r2 = Math.floor((h.y + (h.h || CELL)) / CELL);
-    for (let r = r1; r <= r2 && r < rows; r++)
-      for (let c = c1; c <= c2 && c < cols; c++)
+    const c2 = Math.min(cols - 1, Math.floor((h.x + (h.w || CELL) - 1) / CELL));
+    const r2 = Math.min(rows - 1, Math.floor((h.y + (h.h || CELL) - 1) / CELL));
+    for (let r = r1; r <= r2; r++)
+      for (let c = c1; c <= c2; c++)
         if (grid[r][c] !== 1) grid[r][c] = 2;
+  }
+
+  // Carve exit cells as walkable (exits may be on walls)
+  for (const ex of exits) {
+    const ec = Math.min(cols - 1, Math.max(0, Math.floor(ex.x / CELL)));
+    const er = Math.min(rows - 1, Math.max(0, Math.floor(ex.y / CELL)));
+    grid[er][ec] = 0;
+    // Also carve adjacent cells to ensure connectivity
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const nr = er + dr, nc = ec + dc;
+        if (nr >= 0 && nr < rows && nc >= 0 && nc < cols && grid[nr][nc] === 1) {
+          grid[nr][nc] = 0;
+        }
+      }
+    }
   }
 
   return { grid, cols, rows };
 }
 
-function heuristic(a, b) {
-  return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]);
+function heuristic(r1, c1, r2, c2) {
+  return Math.abs(r1 - r2) + Math.abs(c1 - c2);
 }
 
-function astar(grid, rows, cols, start, goal, avoidHazards = true) {
+function astar(grid, rows, cols, startR, startC, goalR, goalC, avoidHazards) {
+  if (avoidHazards === undefined) avoidHazards = true;
+
+  // Clamp
+  startR = Math.min(rows - 1, Math.max(0, startR));
+  startC = Math.min(cols - 1, Math.max(0, startC));
+  goalR = Math.min(rows - 1, Math.max(0, goalR));
+  goalC = Math.min(cols - 1, Math.max(0, goalC));
+
+  if (startR === goalR && startC === goalC) return [[goalR, goalC]];
+
   const key = (r, c) => r * cols + c;
-  const open = new Map();
-  const gScore = new Map();
-  const fScore = new Map();
-  const cameFrom = new Map();
+  const gScore = new Float32Array(rows * cols).fill(Infinity);
+  const fScore = new Float32Array(rows * cols).fill(Infinity);
+  const cameFrom = new Int32Array(rows * cols).fill(-1);
+  const inOpen = new Uint8Array(rows * cols);
 
-  const sk = key(start[0], start[1]);
-  gScore.set(sk, 0);
-  fScore.set(sk, heuristic(start, goal));
-  open.set(sk, start);
+  const sk = key(startR, startC);
+  gScore[sk] = 0;
+  fScore[sk] = heuristic(startR, startC, goalR, goalC);
+  inOpen[sk] = 1;
 
+  // Simple priority queue using array (good enough for our grid sizes)
+  const open = [sk];
   const dirs = [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]];
+  const goalK = key(goalR, goalC);
 
-  while (open.size > 0) {
-    let cur = null, curK = null, best = Infinity;
-    for (const [k, node] of open) {
-      const f = fScore.get(k) ?? Infinity;
-      if (f < best) { best = f; cur = node; curK = k; }
+  let iterations = 0;
+  const MAX_ITER = rows * cols * 2;
+
+  while (open.length > 0 && iterations++ < MAX_ITER) {
+    // Find min fScore in open
+    let bestIdx = 0;
+    for (let i = 1; i < open.length; i++) {
+      if (fScore[open[i]] < fScore[open[bestIdx]]) bestIdx = i;
     }
-    open.delete(curK);
+    const curK = open[bestIdx];
+    open.splice(bestIdx, 1);
+    inOpen[curK] = 0;
 
-    if (cur[0] === goal[0] && cur[1] === goal[1]) {
+    if (curK === goalK) {
+      // Reconstruct path
       const path = [];
       let k = curK;
-      while (cameFrom.has(k)) {
-        const n = cameFrom.get(k);
-        path.unshift(n);
-        k = key(n[0], n[1]);
+      while (k !== sk) {
+        const r = Math.floor(k / cols), c = k % cols;
+        path.unshift([r, c]);
+        k = cameFrom[k];
       }
-      path.push(goal);
       return path;
     }
 
+    const curR = Math.floor(curK / cols), curC = curK % cols;
+
     for (const [dr, dc] of dirs) {
-      const nr = cur[0] + dr, nc = cur[1] + dc;
+      const nr = curR + dr, nc = curC + dc;
       if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
-      const cell = grid[nr][nc];
-      if (cell === 1) continue;
-      if (avoidHazards && cell === 2) continue;
+      const cellVal = grid[nr][nc];
+      if (cellVal === 1) continue;
+      if (avoidHazards && cellVal === 2) continue;
 
-      const moveCost = (dr !== 0 && dc !== 0) ? 1.414 : 1;
-      const hazardPenalty = cell === 2 ? 5 : 0;
+      const moveCost = (dr !== 0 && dc !== 0) ? 1.414 : 1.0;
+      const hazardPenalty = cellVal === 2 ? 8 : 0;
       const nk = key(nr, nc);
-      const tentG = (gScore.get(curK) ?? Infinity) + moveCost + hazardPenalty;
+      const tentG = gScore[curK] + moveCost + hazardPenalty;
 
-      if (tentG < (gScore.get(nk) ?? Infinity)) {
-        cameFrom.set(nk, cur);
-        gScore.set(nk, tentG);
-        fScore.set(nk, tentG + heuristic([nr, nc], goal));
-        open.set(nk, [nr, nc]);
+      if (tentG < gScore[nk]) {
+        cameFrom[nk] = curK;
+        gScore[nk] = tentG;
+        fScore[nk] = tentG + heuristic(nr, nc, goalR, goalC);
+        if (!inOpen[nk]) {
+          open.push(nk);
+          inOpen[nk] = 1;
+        }
       }
     }
   }
-  // If no path avoiding hazards, retry through hazards
-  if (avoidHazards) return astar(grid, rows, cols, start, goal, false);
+
+  // Retry without hazard avoidance
+  if (avoidHazards) return astar(grid, rows, cols, startR, startC, goalR, goalC, false);
   return null;
 }
 
 function generateEvacuees(config, layout) {
-  const { total_count, familiar_pct, healthy_pct, sick_pct, disabled_pct } = config;
+  const total = parseInt(config.total_count) || 100;
+  const familiar_pct = parseFloat(config.familiar_pct) || 60;
+  const healthy_pct = parseFloat(config.healthy_pct) || 80;
+  const sick_pct = parseFloat(config.sick_pct) || 10;
   const zones = layout.zones || [];
   const evacuees = [];
 
-  for (let i = 0; i < total_count; i++) {
-    const roll = (i / total_count) * 100;
-    const health = roll < healthy_pct ? 'healthy' : roll < healthy_pct + sick_pct ? 'sick' : 'disabled';
-    const familiar = (i / total_count) * 100 < familiar_pct ? 'familiar' : 'unfamiliar';
-    const zone = zones.length > 0 ? zones[i % zones.length] : { x: 50 + Math.random() * (layout.width - 100), y: 50 + Math.random() * (layout.height - 100) };
+  for (let i = 0; i < total; i++) {
+    const pct = (i / total) * 100;
+    const health = pct < healthy_pct ? 'healthy' : pct < healthy_pct + sick_pct ? 'sick' : 'disabled';
+    const familiar = pct < familiar_pct ? 'familiar' : 'unfamiliar';
+
+    let x, y;
+    if (zones.length > 0) {
+      const zone = zones[i % zones.length];
+      const zw = zone.w || 60, zh = zone.h || 60;
+      x = zone.x + 5 + Math.random() * (zw - 10);
+      y = zone.y + 5 + Math.random() * (zh - 10);
+    } else {
+      x = 30 + Math.random() * (layout.width - 60);
+      y = 30 + Math.random() * (layout.height - 60);
+    }
 
     evacuees.push({
-      id: i + 1,
-      health,
-      familiar,
+      id: i + 1, health, familiar,
       speed: SPEEDS[health],
-      x: zone.x + (Math.random() - 0.5) * (zone.w || 40),
-      y: zone.y + (Math.random() - 0.5) * (zone.h || 40),
+      x, y,
       status: 'waiting',
       evacuationTime: null,
       path: null,
@@ -130,73 +180,64 @@ function generateEvacuees(config, layout) {
   return evacuees;
 }
 
-function selectExit(evacuee, exits, blockedExits, grid, rows, cols, congestion) {
-  const available = exits.filter(e => !blockedExits.includes(e.id));
+function selectExit(evacuee, allExits, blockedExits, congestion) {
+  const available = allExits.filter(e => !blockedExits.includes(e.id));
   if (available.length === 0) return null;
 
-  const ec = Math.floor(evacuee.x / CELL);
-  const er = Math.floor(evacuee.y / CELL);
-
-  // Score each exit: distance + congestion penalty + familiarity noise
   const scored = available.map(exit => {
-    const xc = Math.floor(exit.x / CELL);
-    const xr = Math.floor(exit.y / CELL);
-    const dist = Math.sqrt((ec - xc) ** 2 + (er - xr) ** 2);
-    const cong = (congestion[exit.id] || 0) * 3;
-    const noise = (Math.random() - 0.5) * FAMILIARITY_NOISE[evacuee.familiar] * 20;
+    const dist = Math.sqrt((evacuee.x - exit.x) ** 2 + (evacuee.y - exit.y) ** 2);
+    const cong = (congestion[exit.id] || 0) * 2;
+    const noise = (Math.random() - 0.5) * FAMILIARITY_NOISE[evacuee.familiar] * dist * 0.4;
     return { exit, score: dist + cong + noise };
   });
-
   scored.sort((a, b) => a.score - b.score);
   return scored[0].exit;
 }
 
 function runSimulation(layout, config, scenario) {
-  const { grid, cols, rows } = buildGrid({
-    ...layout,
-    hazards: scenario.hazard_locations || [],
-    blockedExits: scenario.blocked_exits || []
-  });
-
-  const exits = (layout.exits || []).filter(e => !(scenario.blocked_exits || []).includes(e.id));
-  const allExits = layout.exits || [];
   const blockedExits = scenario.blocked_exits || [];
+  const hazardLocations = scenario.hazard_locations || [];
+  const allExits = layout.exits || [];
+
+  const { grid, cols, rows } = buildGrid(layout, hazardLocations);
 
   const evacuees = generateEvacuees(config, layout);
-  const congestion = {}; // exit_id -> count of evacuees heading there
+  const congestion = {};
   allExits.forEach(e => { congestion[e.id] = 0; });
 
-  // Assign initial paths
+  // Assign paths
   for (const ev of evacuees) {
-    const exit = selectExit(ev, allExits, blockedExits, grid, rows, cols, congestion);
+    const exit = selectExit(ev, allExits, blockedExits, congestion);
     if (!exit) { ev.status = 'trapped'; continue; }
-    ev.targetExit = exit.id;
-    congestion[exit.id] = (congestion[exit.id] || 0) + 1;
 
-    const startCell = [Math.min(rows - 1, Math.max(0, Math.floor(ev.y / CELL))), Math.min(cols - 1, Math.max(0, Math.floor(ev.x / CELL)))];
-    const goalCell = [Math.min(rows - 1, Math.max(0, Math.floor(exit.y / CELL))), Math.min(cols - 1, Math.max(0, Math.floor(exit.x / CELL)))];
-    ev.path = astar(grid, rows, cols, startCell, goalCell);
-    ev.status = ev.path ? 'evacuating' : 'trapped';
+    ev.targetExit = exit.id;
+    congestion[exit.id]++;
+
+    const startR = Math.min(rows - 1, Math.max(0, Math.floor(ev.y / CELL)));
+    const startC = Math.min(cols - 1, Math.max(0, Math.floor(ev.x / CELL)));
+    const goalR = Math.min(rows - 1, Math.max(0, Math.floor(exit.y / CELL)));
+    const goalC = Math.min(cols - 1, Math.max(0, Math.floor(exit.x / CELL)));
+
+    ev.path = astar(grid, rows, cols, startR, startC, goalR, goalC);
+    ev.status = ev.path && ev.path.length > 0 ? 'evacuating' : 'trapped';
   }
 
-  // Simulate ticks
+  // Simulation loop
   const timeline = [];
-  const cellOccupancy = {}; // "r,c" -> count
   let tick = 0;
-  const MAX_TICKS = 2000;
+  const MAX_TICKS = 3000;
 
   while (tick < MAX_TICKS) {
     tick++;
     const time = tick * TICK;
     let activeCount = 0;
 
-    // Reset occupancy
-    Object.keys(cellOccupancy).forEach(k => { cellOccupancy[k] = 0; });
+    // Build occupancy map for congestion
+    const cellOcc = {};
     for (const ev of evacuees) {
       if (ev.status === 'evacuating') {
-        const r = Math.floor(ev.y / CELL), c = Math.floor(ev.x / CELL);
-        const k = `${r},${c}`;
-        cellOccupancy[k] = (cellOccupancy[k] || 0) + 1;
+        const k = `${Math.floor(ev.y / CELL)},${Math.floor(ev.x / CELL)}`;
+        cellOcc[k] = (cellOcc[k] || 0) + 1;
       }
     }
 
@@ -204,48 +245,43 @@ function runSimulation(layout, config, scenario) {
       if (ev.status !== 'evacuating') continue;
       activeCount++;
 
-      if (!ev.path || ev.pathIndex >= ev.path.length) {
+      // Check if reached end of path
+      if (ev.pathIndex >= ev.path.length) {
         ev.status = 'evacuated';
         ev.evacuationTime = time;
         congestion[ev.targetExit] = Math.max(0, (congestion[ev.targetExit] || 1) - 1);
+        activeCount--;
         continue;
       }
 
       const nextCell = ev.path[ev.pathIndex];
       const k = `${nextCell[0]},${nextCell[1]}`;
-      const occ = cellOccupancy[k] || 0;
-      // Congestion slowdown: more people = slower movement
-      const congestionFactor = Math.max(0.2, 1 - (occ - 1) * 0.15);
-      const effectiveSpeed = ev.speed * congestionFactor;
+      const occ = cellOcc[k] || 1;
+      const congFactor = Math.max(0.2, 1 - (occ - 1) * 0.12);
+      const effectiveSpeed = ev.speed * congFactor;
 
       ev.progress += effectiveSpeed;
       if (ev.progress >= 1) {
-        ev.progress = 0;
+        ev.progress -= 1;
         ev.y = nextCell[0] * CELL + CELL / 2;
         ev.x = nextCell[1] * CELL + CELL / 2;
         ev.pathIndex++;
-
-        // Check if in hazard zone
-        const cell = grid[nextCell[0]]?.[nextCell[1]];
-        if (cell === 2) ev.affected = true;
+        if (grid[nextCell[0]]?.[nextCell[1]] === 2) ev.affected = true;
       }
     }
 
-    // Record timeline snapshot every 10 ticks
     if (tick % 10 === 0) {
       const evacuated = evacuees.filter(e => e.status === 'evacuated').length;
-      const remaining = evacuees.filter(e => e.status === 'evacuating' || e.status === 'waiting').length;
+      const remaining = evacuees.filter(e => e.status === 'evacuating').length;
       timeline.push({ time: Math.round(time), evacuated, remaining });
     }
 
     if (activeCount === 0) break;
   }
 
-  // Force remaining as trapped/not evacuated
+  // Mark remaining as not_evacuated
   for (const ev of evacuees) {
-    if (ev.status === 'evacuating' || ev.status === 'waiting') {
-      ev.status = 'not_evacuated';
-    }
+    if (ev.status === 'evacuating' || ev.status === 'waiting') ev.status = 'not_evacuated';
   }
 
   const evacuated = evacuees.filter(e => e.status === 'evacuated');
@@ -256,36 +292,35 @@ function runSimulation(layout, config, scenario) {
   const exitUtil = {};
   allExits.forEach(ex => {
     const count = evacuees.filter(e => e.targetExit === ex.id && e.status === 'evacuated').length;
-    exitUtil[ex.id] = { name: ex.name || ex.id, count, pct: Math.round((count / evacuees.length) * 100) };
+    exitUtil[ex.id] = { name: ex.name || ex.id, count, pct: Math.round((count / Math.max(evacuees.length, 1)) * 100) };
   });
 
-  // Bottleneck detection: cells with high occupancy at any point
-  const bottleneckCells = [];
-  const occSnapshot = {};
+  // Bottleneck detection via path overlap
+  const pathOverlap = {};
   for (const ev of evacuees) {
-    if (ev.path) {
-      for (const cell of ev.path) {
-        const k = `${cell[0]},${cell[1]}`;
-        occSnapshot[k] = (occSnapshot[k] || 0) + 1;
-      }
+    if (!ev.path) continue;
+    for (const [r, c] of ev.path) {
+      const k = `${r},${c}`;
+      pathOverlap[k] = (pathOverlap[k] || 0) + 1;
     }
   }
-  const threshold = Math.max(5, evacuees.length * 0.05);
-  for (const [k, count] of Object.entries(occSnapshot)) {
-    if (count >= threshold) {
+  const threshold = Math.max(5, evacuees.length * 0.04);
+  const bottlenecks = Object.entries(pathOverlap)
+    .filter(([, v]) => v >= threshold)
+    .map(([k, count]) => {
       const [r, c] = k.split(',').map(Number);
-      bottleneckCells.push({ r, c, x: c * CELL + CELL / 2, y: r * CELL + CELL / 2, count });
-    }
-  }
-  bottleneckCells.sort((a, b) => b.count - a.count);
+      return { r, c, x: c * CELL + CELL / 2, y: r * CELL + CELL / 2, count };
+    })
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 10);
 
-  // Crowd density map (simplified)
-  const densityMap = Object.entries(occSnapshot)
+  const densityMap = Object.entries(pathOverlap)
     .filter(([, v]) => v > 2)
     .map(([k, count]) => {
       const [r, c] = k.split(',').map(Number);
       return { x: c * CELL + CELL / 2, y: r * CELL + CELL / 2, count };
-    });
+    })
+    .slice(0, 200);
 
   return {
     total_evacuation_time: Math.round(totalTime),
@@ -294,8 +329,8 @@ function runSimulation(layout, config, scenario) {
     total_remaining: evacuees.filter(e => e.status === 'not_evacuated').length,
     total_affected: evacuees.filter(e => e.affected).length,
     exit_utilization: exitUtil,
-    bottlenecks: bottleneckCells.slice(0, 10),
-    crowd_density: densityMap.slice(0, 200),
+    bottlenecks,
+    crowd_density: densityMap,
     timeline,
     evacuee_details: evacuees.map(e => ({
       id: e.id, health: e.health, familiar: e.familiar,
@@ -305,9 +340,9 @@ function runSimulation(layout, config, scenario) {
     })),
     metrics: {
       trapped: evacuees.filter(e => e.status === 'trapped').length,
-      affected_pct: Math.round((evacuees.filter(e => e.affected).length / evacuees.length) * 100),
-      bottleneck_count: bottleneckCells.length,
-      max_density: Math.max(...Object.values(occSnapshot), 0)
+      affected_pct: Math.round((evacuees.filter(e => e.affected).length / Math.max(evacuees.length, 1)) * 100),
+      bottleneck_count: bottlenecks.length,
+      max_density: Math.max(...Object.values(pathOverlap), 0)
     }
   };
 }
